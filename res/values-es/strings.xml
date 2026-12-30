@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 CustomOS
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="app_name">Contactos</string>
+    <string name="search_contacts">Buscar contactos…</string>
+    <string name="filter_all">Todos</string>
+    <string name="filter_favorites">Favoritos</string>
+    <string name="new_contact">Nuevo contacto</string>
+    <string name="edit_contact">Editar contacto</string>
+    <string name="pick_contact">Selecciona un contacto</string>
+    <string name="empty_contacts">No se encontraron contactos</string>
+    <string name="empty_contacts_desc">Crea un contacto o importa un archivo vCard .vcf.</string>
+    <string name="permission_needed">Se necesita permiso de contactos</string>
+    <string name="grant_permission">Conceder permiso</string>
+    <string name="call">Llamar</string>
+    <string name="message">Mensaje</string>
+    <string name="email">Correo</string>
+    <string name="share_vcard">Compartir vCard</string>
+    <string name="import_vcf">Importar .vcf</string>
+    <string name="export_vcf">Exportar .vcf</string>
+    <string name="imported_count">%1$d contactos importados</string>
+    <string name="name_hint">Nombre completo</string>
+    <string name="phone_hint">Número de teléfono</string>
+    <string name="email_hint">Correo electrónico</string>
+    <string name="company_hint">Empresa</string>
+    <string name="title_hint">Cargo</string>
+    <string name="note_hint">Notas</string>
+    <string name="add_phone">Añadir teléfono</string>
+    <string name="add_email">Añadir correo</string>
+    <string name="change_photo">Cambiar foto</string>
+    <string name="account_device">Dispositivo (Local)</string>
+    <string name="phones">Teléfonos</string>
+    <string name="emails">Correos</string>
+    <string name="notes">Notas</string>
+    <string name="save">Guardar</string>
+    <string name="edit">Editar</string>
+    <string name="delete">Eliminar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="delete_confirm_title">¿Eliminar contacto?</string>
+    <string name="delete_confirm_msg">Este contacto se eliminará permanentemente de tu agenda.</string>
+    <string name="unnamed">Sin nombre</string>
+    <string name="copied">Copiado al portapapeles</string>
+</resources>

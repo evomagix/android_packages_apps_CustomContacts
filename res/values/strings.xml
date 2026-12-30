@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 CustomOS
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="app_name">Contacts</string>
+    <string name="search_contacts">Search contacts…</string>
+    <string name="filter_all">All</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="new_contact">New contact</string>
+    <string name="edit_contact">Edit contact</string>
+    <string name="pick_contact">Select a contact</string>
+    <string name="empty_contacts">No contacts found</string>
+    <string name="empty_contacts_desc">Add a contact or import a .vcf vCard file.</string>
+    <string name="permission_needed">Contacts permission required</string>
+    <string name="grant_permission">Grant permission</string>
+    <string name="call">Call</string>
+    <string name="message">Message</string>
+    <string name="email">Email</string>
+    <string name="share_vcard">Share vCard</string>
+    <string name="import_vcf">Import .vcf</string>
+    <string name="export_vcf">Export .vcf</string>
+    <string name="imported_count">Imported %1$d contacts</string>
+    <string name="name_hint">Full name</string>
+    <string name="phone_hint">Phone number</string>
+    <string name="email_hint">Email address</string>
+    <string name="company_hint">Company</string>
+    <string name="title_hint">Job title</string>
+    <string name="note_hint">Notes</string>
+    <string name="add_phone">Add phone</string>
+    <string name="add_email">Add email</string>
+    <string name="change_photo">Change photo</string>
+    <string name="account_device">Device (Local)</string>
+    <string name="phones">Phone numbers</string>
+    <string name="emails">Emails</string>
+    <string name="notes">Notes</string>
+    <string name="save">Save</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete_confirm_title">Delete contact?</string>
+    <string name="delete_confirm_msg">This contact will be permanently deleted from your address book.</string>
+    <string name="unnamed">Unnamed</string>
+    <string name="copied">Copied to clipboard</string>
+</resources>
