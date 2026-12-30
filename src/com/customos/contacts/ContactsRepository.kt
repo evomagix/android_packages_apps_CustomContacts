@@ -7,12 +7,14 @@ package com.customos.contacts
 
 import android.accounts.AccountManager
 import android.content.ContentProviderOperation
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds
 import java.io.ByteArrayOutputStream
@@ -26,6 +28,8 @@ data class ContactSummary(
     val photoUri: String?,
     val primaryPhone: String?,
     val phones: List<String>,
+    val accountName: String? = null,
+    val accountType: String? = null,
 )
 
 data class ContactDetail(
@@ -78,9 +82,48 @@ object ContactsRepository {
         return list
     }
 
+    fun triggerGoogleSync(context: Context): Int {
+        var count = 0
+        runCatching {
+            val accounts = AccountManager.get(context).getAccountsByType("com.google")
+            for (acc in accounts) {
+                val extras = Bundle().apply {
+                    putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+                    putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
+                }
+                ContentResolver.requestSync(acc, ContactsContract.AUTHORITY, extras)
+                count++
+            }
+        }
+        return count
+    }
+
     fun loadContacts(context: Context): List<ContactSummary> {
         val cr = context.contentResolver
         val phoneMap = HashMap<Long, MutableList<String>>()
+        val accountMap = HashMap<Long, Pair<String?, String?>>()
+
+        cr.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(
+                ContactsContract.RawContacts.CONTACT_ID,
+                ContactsContract.RawContacts.ACCOUNT_NAME,
+                ContactsContract.RawContacts.ACCOUNT_TYPE,
+            ),
+            "${ContactsContract.RawContacts.DELETED} = 0",
+            null,
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val cid = c.getLong(0)
+                val aName = c.getString(1)
+                val aType = c.getString(2)
+                val existing = accountMap[cid]
+                if (existing == null || (existing.second != "com.google" && aType == "com.google")) {
+                    accountMap[cid] = aName to aType
+                }
+            }
+        }
 
         cr.query(
             CommonDataKinds.Phone.CONTENT_URI,
@@ -125,6 +168,7 @@ object ContactsRepository {
                 val phones = phoneMap[id] ?: emptyList()
                 val name = c.getString(nameIdx)?.trim().orEmpty()
                 if (name.isEmpty() && phones.isEmpty()) continue
+                val accPair = accountMap[id]
                 out.add(
                     ContactSummary(
                         id = id,
@@ -134,6 +178,8 @@ object ContactsRepository {
                         photoUri = c.getString(photoIdx),
                         primaryPhone = phones.firstOrNull(),
                         phones = phones,
+                        accountName = accPair?.first,
+                        accountType = accPair?.second,
                     ),
                 )
             }

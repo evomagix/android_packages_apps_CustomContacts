@@ -8,6 +8,11 @@
     <string name="search_contacts">Buscar contactos…</string>
     <string name="filter_all">Todos</string>
     <string name="filter_favorites">Favoritos</string>
+    <string name="filter_google">Google</string>
+    <string name="filter_device">Dispositivo</string>
+    <string name="sync_now">Sincronizar con Google</string>
+    <string name="sync_started">Sincronizando %1$d cuenta(s) de Google…</string>
+    <string name="sync_no_google">No hay ninguna cuenta de Google activa</string>
     <string name="new_contact">Nuevo contacto</string>
     <string name="edit_contact">Editar contacto</string>
     <string name="pick_contact">Selecciona un contacto</string>

@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -118,6 +121,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -289,11 +293,16 @@ private fun CustomContactsApp(
 
     val filtered = remember(contacts, searchQuery, filterTab) {
         contacts.filter { c ->
-            val favOk = filterTab == 0 || c.starred
+            val tabOk = when (filterTab) {
+                1 -> c.starred
+                2 -> c.accountType == "com.google"
+                3 -> c.accountType != "com.google"
+                else -> true
+            }
             val qOk = searchQuery.isBlank() ||
                 c.displayName.contains(searchQuery, true) ||
                 c.phones.any { it.contains(searchQuery, true) }
-            favOk && qOk
+            tabOk && qOk
         }
     }
 
@@ -324,6 +333,25 @@ private fun CustomContactsApp(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.sync_now)) },
+                                    leadingIcon = { Icon(Icons.Rounded.Sync, null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        scope.launch {
+                                            val synced = withContext(Dispatchers.IO) {
+                                                ContactsRepository.triggerGoogleSync(context)
+                                            }
+                                            if (synced > 0) {
+                                                snackbar.showSnackbar(context.getString(R.string.sync_started, synced))
+                                                delay(1800)
+                                                reload()
+                                            } else {
+                                                snackbar.showSnackbar(context.getString(R.string.sync_no_google))
+                                            }
+                                        }
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.import_vcf)) },
                                     leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
@@ -420,21 +448,40 @@ private fun CustomContactsApp(
                         .padding(bottom = 8.dp),
                 )
 
-                Row(
+                LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 10.dp),
                 ) {
-                    FilterChip(
-                        selected = filterTab == 0,
-                        onClick = { filterTab = 0 },
-                        label = { Text("${stringResource(R.string.filter_all)} (${contacts.size})") },
-                    )
-                    FilterChip(
-                        selected = filterTab == 1,
-                        onClick = { filterTab = 1 },
-                        label = { Text(stringResource(R.string.filter_favorites)) },
-                        leadingIcon = { Icon(Icons.Rounded.Star, null, modifier = Modifier.size(16.dp)) },
-                    )
+                    item {
+                        FilterChip(
+                            selected = filterTab == 0,
+                            onClick = { filterTab = 0 },
+                            label = { Text("${stringResource(R.string.filter_all)} (${contacts.size})") },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filterTab == 1,
+                            onClick = { filterTab = 1 },
+                            label = { Text(stringResource(R.string.filter_favorites)) },
+                            leadingIcon = { Icon(Icons.Rounded.Star, null, modifier = Modifier.size(16.dp)) },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filterTab == 2,
+                            onClick = { filterTab = 2 },
+                            label = { Text(stringResource(R.string.filter_google)) },
+                            leadingIcon = { Icon(Icons.Rounded.CloudDone, null, modifier = Modifier.size(16.dp)) },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filterTab == 3,
+                            onClick = { filterTab = 3 },
+                            label = { Text(stringResource(R.string.filter_device)) },
+                        )
+                    }
                 }
 
                 if (filtered.isEmpty()) {
@@ -660,6 +707,35 @@ private fun ContactDetailScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (d.accountType == "com.google") {
+                        Icon(
+                            Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = if (d.accountType == "com.google" && !d.accountName.isNullOrBlank()) {
+                            "Google · ${d.accountName}"
+                        } else {
+                            stringResource(R.string.account_device)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
             }
 
             Spacer(Modifier.height(20.dp))

@@ -8,6 +8,11 @@
     <string name="search_contacts">Search contacts…</string>
     <string name="filter_all">All</string>
     <string name="filter_favorites">Favorites</string>
+    <string name="filter_google">Google</string>
+    <string name="filter_device">Device</string>
+    <string name="sync_now">Sync Google now</string>
+    <string name="sync_started">Syncing %1$d Google account(s)…</string>
+    <string name="sync_no_google">No Google account signed in</string>
     <string name="new_contact">New contact</string>
     <string name="edit_contact">Edit contact</string>
     <string name="pick_contact">Select a contact</string>
