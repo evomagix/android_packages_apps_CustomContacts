@@ -19,6 +19,13 @@ import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.charset.Charset
+
+data class LabeledValue(
+    val value: String,
+    val type: Int,
+    val label: String? = null,
+)
 
 data class ContactSummary(
     val id: Long,
@@ -41,10 +48,12 @@ data class ContactDetail(
     val photoUri: String?,
     val accountName: String?,
     val accountType: String?,
-    val phones: List<Pair<String, Int>>,
-    val emails: List<Pair<String, Int>>,
+    val phones: List<LabeledValue>,
+    val emails: List<LabeledValue>,
     val company: String,
     val jobTitle: String,
+    val address: String,
+    val birthday: String,
     val note: String,
 )
 
@@ -54,12 +63,15 @@ data class ContactEditPayload(
     val accountName: String? = null,
     val accountType: String? = null,
     val displayName: String = "",
-    val phones: List<String> = listOf(""),
-    val emails: List<String> = emptyList(),
+    val phones: List<LabeledValue> = listOf(LabeledValue("", CommonDataKinds.Phone.TYPE_MOBILE)),
+    val emails: List<LabeledValue> = emptyList(),
     val company: String = "",
     val jobTitle: String = "",
+    val address: String = "",
+    val birthday: String = "",
     val note: String = "",
     val photoBytes: ByteArray? = null,
+    val photoChanged: Boolean = false,
 )
 
 data class AccountChoice(
@@ -68,7 +80,59 @@ data class AccountChoice(
     val label: String,
 )
 
+enum class DuplicateReason {
+    PHONE,
+    NAME,
+}
+
+data class DuplicateGroup(
+    val key: String,
+    val reason: DuplicateReason,
+    val contacts: List<ContactSummary>,
+)
+
 object ContactsRepository {
+
+    fun accountPriority(accountType: String?): Int = when {
+        accountType == "com.google" -> 3
+        accountType.isNullOrBlank() ||
+            accountType == "com.android.localphone" ||
+            accountType == "vnd.sec.contact.phone" -> 2
+        accountType.startsWith("com.whatsapp") ||
+            accountType.startsWith("org.telegram") ||
+            accountType.startsWith("org.thoughtcrime.securesms") ||
+            accountType.startsWith("com.viber") ||
+            accountType.startsWith("com.facebook") ||
+            accountType.startsWith("com.instagram") ||
+            accountType.startsWith("com.skype") ||
+            accountType.startsWith("com.discord") ||
+            accountType.startsWith("com.linkedin") -> 0
+        else -> 1
+    }
+
+    fun resolveContactId(context: Context, uri: Uri): Long? {
+        val cr = context.contentResolver
+        runCatching {
+            ContactsContract.Contacts.lookupContact(cr, uri)?.let { resolved ->
+                return ContentUris.parseId(resolved)
+            }
+        }
+        if (uri.toString().contains("/raw_contacts")) {
+            runCatching {
+                val rawId = ContentUris.parseId(uri)
+                cr.query(
+                    ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, rawId),
+                    arrayOf(ContactsContract.RawContacts.CONTACT_ID),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0)
+                }
+            }
+        }
+        return runCatching { ContentUris.parseId(uri) }.getOrNull()
+    }
 
     fun listWritableAccounts(context: Context, localLabel: String): List<AccountChoice> {
         val list = mutableListOf<AccountChoice>()
@@ -119,7 +183,7 @@ object ContactsRepository {
                 val aName = c.getString(1)
                 val aType = c.getString(2)
                 val existing = accountMap[cid]
-                if (existing == null || (existing.second != "com.google" && aType == "com.google")) {
+                if (existing == null || accountPriority(aType) > accountPriority(existing.second)) {
                     accountMap[cid] = aName to aType
                 }
             }
@@ -216,6 +280,7 @@ object ContactsRepository {
         var rawId: Long? = null
         var accName: String? = null
         var accType: String? = null
+        var bestPriority = Int.MIN_VALUE
         cr.query(
             ContactsContract.RawContacts.CONTENT_URI,
             arrayOf(
@@ -227,17 +292,26 @@ object ContactsRepository {
             arrayOf(contactId.toString()),
             null,
         )?.use { c ->
-            if (c.moveToFirst()) {
-                rawId = c.getLong(0)
-                accName = c.getString(1)
-                accType = c.getString(2)
+            while (c.moveToNext()) {
+                val candidateId = c.getLong(0)
+                val candidateName = c.getString(1)
+                val candidateType = c.getString(2)
+                val priority = accountPriority(candidateType)
+                if (rawId == null || priority > bestPriority) {
+                    rawId = candidateId
+                    accName = candidateName
+                    accType = candidateType
+                    bestPriority = priority
+                }
             }
         }
 
-        val phones = mutableListOf<Pair<String, Int>>()
-        val emails = mutableListOf<Pair<String, Int>>()
+        val phones = mutableListOf<LabeledValue>()
+        val emails = mutableListOf<LabeledValue>()
         var company = ""
         var jobTitle = ""
+        var address = ""
+        var birthday = ""
         var note = ""
 
         cr.query(
@@ -246,6 +320,7 @@ object ContactsRepository {
                 ContactsContract.Data.MIMETYPE,
                 ContactsContract.Data.DATA1,
                 ContactsContract.Data.DATA2,
+                ContactsContract.Data.DATA3,
                 ContactsContract.Data.DATA4,
             ),
             "${ContactsContract.Data.CONTACT_ID} = ?",
@@ -256,20 +331,35 @@ object ContactsRepository {
                 val mime = c.getString(0).orEmpty()
                 val d1 = c.getString(1)?.trim().orEmpty()
                 val d2 = c.getInt(2)
-                val d4 = c.getString(3)?.trim().orEmpty()
+                val d3 = c.getString(3)?.trim().orEmpty()
+                val d4 = c.getString(4)?.trim().orEmpty()
                 when (mime) {
                     CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
-                        if (d1.isNotEmpty() && phones.none { it.first == d1 }) phones.add(d1 to d2)
+                        if (d1.isNotEmpty() && phones.none { it.value == d1 }) {
+                            val type = if (c.isNull(2)) CommonDataKinds.Phone.TYPE_MOBILE else d2
+                            phones.add(LabeledValue(d1, type, d3.ifEmpty { null }))
+                        }
                     }
                     CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
-                        if (d1.isNotEmpty() && emails.none { it.first == d1 }) emails.add(d1 to d2)
+                        if (d1.isNotEmpty() && emails.none { it.value.equals(d1, ignoreCase = true) }) {
+                            val type = if (c.isNull(2)) CommonDataKinds.Email.TYPE_HOME else d2
+                            emails.add(LabeledValue(d1, type, d3.ifEmpty { null }))
+                        }
                     }
                     CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
-                        if (d1.isNotEmpty()) company = d1
-                        if (d4.isNotEmpty()) jobTitle = d4
+                        if (d1.isNotEmpty() && company.isEmpty()) company = d1
+                        if (d4.isNotEmpty() && jobTitle.isEmpty()) jobTitle = d4
+                    }
+                    CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
+                        if (d1.isNotEmpty() && address.isEmpty()) address = d1
+                    }
+                    CommonDataKinds.Event.CONTENT_ITEM_TYPE -> {
+                        if (d2 == CommonDataKinds.Event.TYPE_BIRTHDAY && d1.isNotEmpty() && birthday.isEmpty()) {
+                            birthday = d1
+                        }
                     }
                     CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
-                        if (d1.isNotEmpty()) note = d1
+                        if (d1.isNotEmpty() && note.isEmpty()) note = d1
                     }
                 }
             }
@@ -288,9 +378,36 @@ object ContactsRepository {
             emails = emails,
             company = company,
             jobTitle = jobTitle,
+            address = address,
+            birthday = birthday,
             note = note,
         )
     }
+
+    fun readPhotoBytes(context: Context, photoUri: String?): ByteArray? {
+        if (photoUri.isNullOrBlank()) return null
+        return runCatching {
+            context.contentResolver.openInputStream(Uri.parse(photoUri))?.use { it.readBytes() }
+        }.getOrNull()
+    }
+
+    fun buildEditPayload(context: Context, detail: ContactDetail): ContactEditPayload =
+        ContactEditPayload(
+            existingContactId = detail.id,
+            existingRawContactId = detail.rawContactId,
+            accountName = detail.accountName,
+            accountType = detail.accountType,
+            displayName = detail.displayName,
+            phones = detail.phones.ifEmpty { listOf(LabeledValue("", CommonDataKinds.Phone.TYPE_MOBILE)) },
+            emails = detail.emails,
+            company = detail.company,
+            jobTitle = detail.jobTitle,
+            address = detail.address,
+            birthday = detail.birthday,
+            note = detail.note,
+            photoBytes = readPhotoBytes(context, detail.photoUri),
+            photoChanged = false,
+        )
 
     fun toggleStarred(context: Context, contactId: Long, starred: Boolean) {
         val values = ContentValues().apply {
@@ -317,12 +434,12 @@ object ContactsRepository {
         val rawId = payload.existingRawContactId
 
         if (rawId != null) {
-            // Update existing raw contact by replacing editable data rows cleanly
             val editableMimes = arrayOf(
                 CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
                 CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
                 CommonDataKinds.Email.CONTENT_ITEM_TYPE,
                 CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+                CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
                 CommonDataKinds.Note.CONTENT_ITEM_TYPE,
             )
             editableMimes.forEach { mime ->
@@ -335,7 +452,20 @@ object ContactsRepository {
                         .build(),
                 )
             }
-            if (payload.photoBytes != null) {
+            // Only replace birthday events so other events (e.g. anniversaries) are preserved
+            ops.add(
+                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                    .withSelection(
+                        "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ? AND ${CommonDataKinds.Event.TYPE} = ?",
+                        arrayOf(
+                            rawId.toString(),
+                            CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+                            CommonDataKinds.Event.TYPE_BIRTHDAY.toString(),
+                        ),
+                    )
+                    .build(),
+            )
+            if (payload.photoChanged) {
                 ops.add(
                     ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
                         .withSelection(
@@ -354,7 +484,7 @@ object ContactsRepository {
                 ops.add(b.build())
             }
 
-            appendPayloadRows(payload, ::addRow)
+            appendPayloadRows(payload, includePhoto = payload.photoChanged, ::addRow)
             context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             return payload.existingContactId
         } else {
@@ -371,7 +501,7 @@ object ContactsRepository {
                 b.block()
                 ops.add(b.build())
             }
-            appendPayloadRows(payload, ::addRow)
+            appendPayloadRows(payload, includePhoto = payload.photoBytes != null, ::addRow)
             val results = context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
             val insertedRaw = results.firstOrNull()?.uri?.let { ContentUris.parseId(it) } ?: return null
             context.contentResolver.query(
@@ -389,6 +519,7 @@ object ContactsRepository {
 
     private fun appendPayloadRows(
         payload: ContactEditPayload,
+        includePhoto: Boolean,
         addRow: (String, ContentProviderOperation.Builder.() -> Unit) -> Unit,
     ) {
         if (payload.displayName.isNotBlank()) {
@@ -396,18 +527,32 @@ object ContactsRepository {
                 withValue(CommonDataKinds.StructuredName.DISPLAY_NAME, payload.displayName.trim())
             }
         }
-        payload.phones.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { phone ->
-            addRow(CommonDataKinds.Phone.CONTENT_ITEM_TYPE) {
-                withValue(CommonDataKinds.Phone.NUMBER, phone)
-                withValue(CommonDataKinds.Phone.TYPE, CommonDataKinds.Phone.TYPE_MOBILE)
+        payload.phones
+            .map { it.copy(value = it.value.trim()) }
+            .filter { it.value.isNotEmpty() }
+            .distinctBy { it.value }
+            .forEach { phone ->
+                addRow(CommonDataKinds.Phone.CONTENT_ITEM_TYPE) {
+                    withValue(CommonDataKinds.Phone.NUMBER, phone.value)
+                    withValue(CommonDataKinds.Phone.TYPE, phone.type)
+                    if (phone.type == CommonDataKinds.Phone.TYPE_CUSTOM && !phone.label.isNullOrBlank()) {
+                        withValue(CommonDataKinds.Phone.LABEL, phone.label)
+                    }
+                }
             }
-        }
-        payload.emails.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { email ->
-            addRow(CommonDataKinds.Email.CONTENT_ITEM_TYPE) {
-                withValue(CommonDataKinds.Email.ADDRESS, email)
-                withValue(CommonDataKinds.Email.TYPE, CommonDataKinds.Email.TYPE_HOME)
+        payload.emails
+            .map { it.copy(value = it.value.trim()) }
+            .filter { it.value.isNotEmpty() }
+            .distinctBy { it.value.lowercase() }
+            .forEach { email ->
+                addRow(CommonDataKinds.Email.CONTENT_ITEM_TYPE) {
+                    withValue(CommonDataKinds.Email.ADDRESS, email.value)
+                    withValue(CommonDataKinds.Email.TYPE, email.type)
+                    if (email.type == CommonDataKinds.Email.TYPE_CUSTOM && !email.label.isNullOrBlank()) {
+                        withValue(CommonDataKinds.Email.LABEL, email.label)
+                    }
+                }
             }
-        }
         if (payload.company.isNotBlank() || payload.jobTitle.isNotBlank()) {
             addRow(CommonDataKinds.Organization.CONTENT_ITEM_TYPE) {
                 withValue(CommonDataKinds.Organization.COMPANY, payload.company.trim())
@@ -415,12 +560,24 @@ object ContactsRepository {
                 withValue(CommonDataKinds.Organization.TYPE, CommonDataKinds.Organization.TYPE_WORK)
             }
         }
+        if (payload.address.isNotBlank()) {
+            addRow(CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE) {
+                withValue(CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS, payload.address.trim())
+                withValue(CommonDataKinds.StructuredPostal.TYPE, CommonDataKinds.StructuredPostal.TYPE_HOME)
+            }
+        }
+        if (payload.birthday.isNotBlank()) {
+            addRow(CommonDataKinds.Event.CONTENT_ITEM_TYPE) {
+                withValue(CommonDataKinds.Event.START_DATE, payload.birthday.trim())
+                withValue(CommonDataKinds.Event.TYPE, CommonDataKinds.Event.TYPE_BIRTHDAY)
+            }
+        }
         if (payload.note.isNotBlank()) {
             addRow(CommonDataKinds.Note.CONTENT_ITEM_TYPE) {
                 withValue(CommonDataKinds.Note.NOTE, payload.note.trim())
             }
         }
-        if (payload.photoBytes != null) {
+        if (includePhoto && payload.photoBytes != null) {
             addRow(CommonDataKinds.Photo.CONTENT_ITEM_TYPE) {
                 withValue(CommonDataKinds.Photo.PHOTO, payload.photoBytes)
             }
@@ -433,7 +590,12 @@ object ContactsRepository {
             val maxDim = 512
             val scale = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height, 1f)
             val scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
             } else {
                 bmp
             }
@@ -443,6 +605,174 @@ object ContactsRepository {
         }
     }.getOrNull()
 
+    fun normalizePhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        if (digits.length < 6) return ""
+        return if (digits.length >= 9) digits.takeLast(9) else digits
+    }
+
+    fun normalizeName(raw: String): String =
+        raw.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    fun findDuplicates(contacts: List<ContactSummary>): List<DuplicateGroup> {
+        val n = contacts.size
+        if (n < 2) return emptyList()
+
+        val parent = IntArray(n) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) r = parent[r]
+            var cur = x
+            while (parent[cur] != r) {
+                val next = parent[cur]
+                parent[cur] = r
+                cur = next
+            }
+            return r
+        }
+
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) parent[rb] = ra
+        }
+
+        val phoneGroups = HashMap<String, MutableList<Int>>()
+        val nameGroups = HashMap<String, MutableList<Int>>()
+        val phoneMatchedIndices = HashSet<Int>()
+
+        contacts.forEachIndexed { idx, c ->
+            c.phones.map { normalizePhone(it) }.filter { it.isNotEmpty() }.distinct().forEach { norm ->
+                phoneGroups.getOrPut(norm) { mutableListOf() }.add(idx)
+            }
+            val normName = normalizeName(c.displayName)
+            if (normName.isNotEmpty()) {
+                nameGroups.getOrPut(normName) { mutableListOf() }.add(idx)
+            }
+        }
+
+        phoneGroups.values.forEach { list ->
+            if (list.size >= 2) {
+                phoneMatchedIndices.addAll(list)
+                for (i in 1 until list.size) union(list[0], list[i])
+            }
+        }
+        nameGroups.values.forEach { list ->
+            if (list.size >= 2) {
+                for (i in 1 until list.size) union(list[0], list[i])
+            }
+        }
+
+        val clusters = LinkedHashMap<Int, MutableList<Int>>()
+        for (i in 0 until n) {
+            clusters.getOrPut(find(i)) { mutableListOf() }.add(i)
+        }
+
+        return clusters.values
+            .filter { it.size >= 2 }
+            .map { indices ->
+                val members = indices.map { contacts[it] }
+                val reason = if (indices.any { it in phoneMatchedIndices }) {
+                    DuplicateReason.PHONE
+                } else {
+                    DuplicateReason.NAME
+                }
+                val key = members.map { it.id }.sorted().joinToString("_")
+                DuplicateGroup(key = key, reason = reason, contacts = members)
+            }
+            .sortedBy { it.contacts.first().displayName.lowercase() }
+    }
+
+    fun mergeContacts(context: Context, contactIds: List<Long>): Long? {
+        val details = contactIds.distinct().mapNotNull { loadDetail(context, it) }
+        if (details.size < 2) return details.firstOrNull()?.id
+
+        val primary = details.maxWith(
+            compareBy<ContactDetail>(
+                { accountPriority(it.accountType) },
+                { if (it.starred) 1 else 0 },
+                { if (!it.photoUri.isNullOrBlank()) 1 else 0 },
+                { it.displayName.length },
+            ),
+        )
+
+        val mergedName = primary.displayName.ifBlank {
+            details.firstOrNull { it.displayName.isNotBlank() }?.displayName.orEmpty()
+        }
+
+        val seenPhones = HashSet<String>()
+        val mergedPhones = mutableListOf<LabeledValue>()
+        details.flatMap { it.phones }.forEach { lv ->
+            val key = normalizePhone(lv.value).ifEmpty { lv.value.trim() }
+            if (key.isNotEmpty() && seenPhones.add(key)) {
+                mergedPhones.add(lv)
+            }
+        }
+
+        val seenEmails = HashSet<String>()
+        val mergedEmails = mutableListOf<LabeledValue>()
+        details.flatMap { it.emails }.forEach { lv ->
+            val key = lv.value.trim().lowercase()
+            if (key.isNotEmpty() && seenEmails.add(key)) {
+                mergedEmails.add(lv)
+            }
+        }
+
+        val mergedCompany = primary.company.ifBlank {
+            details.firstOrNull { it.company.isNotBlank() }?.company.orEmpty()
+        }
+        val mergedJobTitle = primary.jobTitle.ifBlank {
+            details.firstOrNull { it.jobTitle.isNotBlank() }?.jobTitle.orEmpty()
+        }
+        val mergedAddress = primary.address.ifBlank {
+            details.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
+        }
+        val mergedBirthday = primary.birthday.ifBlank {
+            details.firstOrNull { it.birthday.isNotBlank() }?.birthday.orEmpty()
+        }
+        val mergedNote = details
+            .map { it.note.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString("\n\n")
+
+        val shouldCopyPhoto = primary.photoUri.isNullOrBlank()
+        val copiedPhotoBytes = if (shouldCopyPhoto) {
+            details.firstNotNullOfOrNull { readPhotoBytes(context, it.photoUri) }
+        } else {
+            null
+        }
+
+        saveContact(
+            context,
+            ContactEditPayload(
+                existingContactId = primary.id,
+                existingRawContactId = primary.rawContactId,
+                accountName = primary.accountName,
+                accountType = primary.accountType,
+                displayName = mergedName,
+                phones = mergedPhones,
+                emails = mergedEmails,
+                company = mergedCompany,
+                jobTitle = mergedJobTitle,
+                address = mergedAddress,
+                birthday = mergedBirthday,
+                note = mergedNote,
+                photoBytes = copiedPhotoBytes,
+                photoChanged = copiedPhotoBytes != null,
+            ),
+        )
+
+        if (!primary.starred && details.any { it.starred }) {
+            toggleStarred(context, primary.id, true)
+        }
+
+        details.filter { it.id != primary.id }.forEach { secondary ->
+            deleteContact(context, secondary.id)
+        }
+        return primary.id
+    }
+
     fun exportVcf(context: Context, details: List<ContactDetail>, fileName: String): File {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val file = File(dir, fileName)
@@ -450,16 +780,123 @@ object ContactsRepository {
         details.forEach { d ->
             sb.append("BEGIN:VCARD\r\n")
             sb.append("VERSION:3.0\r\n")
-            sb.append("FN:").append(d.displayName).append("\r\n")
-            d.phones.forEach { (num, _) -> sb.append("TEL;TYPE=CELL:").append(num).append("\r\n") }
-            d.emails.forEach { (em, _) -> sb.append("EMAIL:").append(em).append("\r\n") }
-            if (d.company.isNotBlank()) sb.append("ORG:").append(d.company).append("\r\n")
-            if (d.jobTitle.isNotBlank()) sb.append("TITLE:").append(d.jobTitle).append("\r\n")
-            if (d.note.isNotBlank()) sb.append("NOTE:").append(d.note.replace("\n", "\\n")).append("\r\n")
+            sb.append("FN:").append(escapeVcf(d.displayName)).append("\r\n")
+            d.phones.forEach { lv ->
+                val typeTag = when (lv.type) {
+                    CommonDataKinds.Phone.TYPE_HOME -> "HOME"
+                    CommonDataKinds.Phone.TYPE_WORK -> "WORK"
+                    CommonDataKinds.Phone.TYPE_MOBILE -> "CELL"
+                    else -> "VOICE"
+                }
+                sb.append("TEL;TYPE=").append(typeTag).append(":").append(lv.value).append("\r\n")
+            }
+            d.emails.forEach { lv ->
+                val typeTag = when (lv.type) {
+                    CommonDataKinds.Email.TYPE_WORK -> "WORK"
+                    CommonDataKinds.Email.TYPE_HOME -> "HOME"
+                    else -> "INTERNET"
+                }
+                sb.append("EMAIL;TYPE=").append(typeTag).append(":").append(lv.value).append("\r\n")
+            }
+            if (d.company.isNotBlank()) sb.append("ORG:").append(escapeVcf(d.company)).append("\r\n")
+            if (d.jobTitle.isNotBlank()) sb.append("TITLE:").append(escapeVcf(d.jobTitle)).append("\r\n")
+            if (d.address.isNotBlank()) sb.append("ADR;TYPE=HOME:;;").append(escapeVcf(d.address)).append(";;;;\r\n")
+            if (d.birthday.isNotBlank()) sb.append("BDAY:").append(d.birthday).append("\r\n")
+            if (d.note.isNotBlank()) sb.append("NOTE:").append(escapeVcf(d.note)).append("\r\n")
             sb.append("END:VCARD\r\n")
         }
         file.writeText(sb.toString(), Charsets.UTF_8)
         return file
+    }
+
+    private fun escapeVcf(value: String): String =
+        value
+            .replace("\\", "\\\\")
+            .replace("\r\n", "\\n")
+            .replace("\n", "\\n")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+
+    private fun unescapeVcf(value: String): String {
+        val sb = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\' && i + 1 < value.length) {
+                when (value[i + 1]) {
+                    'n', 'N' -> sb.append('\n')
+                    '\\' -> sb.append('\\')
+                    ',' -> sb.append(',')
+                    ';' -> sb.append(';')
+                    else -> sb.append(value[i + 1])
+                }
+                i += 2
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun unfoldVcfLines(text: String): List<String> {
+        val rawLines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val unfolded = mutableListOf<String>()
+        var inQuotedPrintable = false
+
+        for (raw in rawLines) {
+            when {
+                unfolded.isNotEmpty() && (raw.startsWith(" ") || raw.startsWith("\t")) -> {
+                    val prev = unfolded.last()
+                    unfolded[unfolded.lastIndex] = if (inQuotedPrintable && prev.endsWith("=")) {
+                        prev.dropLast(1) + raw.substring(1)
+                    } else {
+                        prev + raw.substring(1)
+                    }
+                }
+                inQuotedPrintable && unfolded.isNotEmpty() && unfolded.last().endsWith("=") -> {
+                    unfolded[unfolded.lastIndex] = unfolded.last().dropLast(1) + raw
+                }
+                else -> {
+                    unfolded.add(raw)
+                    val colon = raw.indexOf(':')
+                    val header = if (colon > 0) raw.substring(0, colon).uppercase() else ""
+                    inQuotedPrintable = header.contains("QUOTED-PRINTABLE")
+                }
+            }
+            if (inQuotedPrintable && unfolded.isNotEmpty() && !unfolded.last().endsWith("=")) {
+                inQuotedPrintable = false
+            }
+        }
+        return unfolded
+    }
+
+    private fun decodeQuotedPrintable(input: String, charsetName: String?): String {
+        val charset = runCatching {
+            if (!charsetName.isNullOrBlank()) Charset.forName(charsetName) else Charsets.UTF_8
+        }.getOrDefault(Charsets.UTF_8)
+
+        val baos = ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '=' && i + 2 < input.length) {
+                val hi = Character.digit(input[i + 1], 16)
+                val lo = Character.digit(input[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    baos.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            if (ch.code < 128) {
+                baos.write(ch.code)
+            } else {
+                baos.write(ch.toString().toByteArray(charset))
+            }
+            i++
+        }
+        return String(baos.toByteArray(), charset)
     }
 
     fun importVcf(context: Context, uri: Uri): Int {
@@ -468,33 +905,47 @@ object ContactsRepository {
         var imported = 0
         var inCard = false
         var name = ""
-        val phones = mutableListOf<String>()
-        val emails = mutableListOf<String>()
+        var structuredNameFallback = ""
+        val phones = mutableListOf<LabeledValue>()
+        val emails = mutableListOf<LabeledValue>()
         var org = ""
         var title = ""
+        var address = ""
+        var birthday = ""
         var note = ""
 
-        text.lines().forEach { rawLine ->
+        unfoldVcfLines(text.removePrefix("\uFEFF")).forEach { rawLine ->
             val line = rawLine.trim()
             when {
                 line.equals("BEGIN:VCARD", true) -> {
                     inCard = true
-                    name = ""; phones.clear(); emails.clear(); org = ""; title = ""; note = ""
+                    name = ""
+                    structuredNameFallback = ""
+                    phones.clear()
+                    emails.clear()
+                    org = ""
+                    title = ""
+                    address = ""
+                    birthday = ""
+                    note = ""
                 }
                 line.equals("END:VCARD", true) && inCard -> {
                     inCard = false
-                    if (name.isNotBlank() || phones.isNotEmpty()) {
+                    val finalName = name.ifBlank { structuredNameFallback }
+                    if (finalName.isNotBlank() || phones.isNotEmpty()) {
                         runCatching {
                             saveContact(
                                 context,
                                 ContactEditPayload(
                                     accountName = defaultAcc?.name,
                                     accountType = defaultAcc?.type,
-                                    displayName = name,
+                                    displayName = finalName,
                                     phones = phones.toList(),
                                     emails = emails.toList(),
                                     company = org,
                                     jobTitle = title,
+                                    address = address,
+                                    birthday = birthday,
                                     note = note,
                                 ),
                             )
@@ -505,15 +956,64 @@ object ContactsRepository {
                 inCard -> {
                     val idx = line.indexOf(':')
                     if (idx > 0) {
-                        val key = line.substring(0, idx).uppercase()
-                        val value = line.substring(idx + 1).trim()
-                        when {
-                            key == "FN" || key.startsWith("FN;") -> name = value
-                            key == "TEL" || key.startsWith("TEL;") -> if (value.isNotEmpty()) phones.add(value)
-                            key == "EMAIL" || key.startsWith("EMAIL;") -> if (value.isNotEmpty()) emails.add(value)
-                            key == "ORG" || key.startsWith("ORG;") -> org = value.replace(";", " ").trim()
-                            key == "TITLE" || key.startsWith("TITLE;") -> title = value
-                            key == "NOTE" || key.startsWith("NOTE;") -> note = value.replace("\\n", "\n")
+                        val header = line.substring(0, idx)
+                        val rawValue = line.substring(idx + 1)
+                        val parts = header.split(';')
+                        val propName = parts.first().substringAfterLast('.').uppercase()
+                        val paramsUpper = parts.drop(1).map { it.trim().uppercase() }
+                        val isQp = paramsUpper.any {
+                            it == "QUOTED-PRINTABLE" || it == "ENCODING=QUOTED-PRINTABLE"
+                        }
+                        val charset = paramsUpper
+                            .firstOrNull { it.startsWith("CHARSET=") }
+                            ?.substringAfter("CHARSET=")
+                            ?.trim('"')
+
+                        val decoded = if (isQp) {
+                            decodeQuotedPrintable(rawValue, charset).trim()
+                        } else {
+                            unescapeVcf(rawValue).trim()
+                        }
+
+                        when (propName) {
+                            "FN" -> if (decoded.isNotEmpty()) name = decoded
+                            "N" -> {
+                                val comps = decoded.split(';').map { it.trim() }
+                                val family = comps.getOrNull(0).orEmpty()
+                                val given = comps.getOrNull(1).orEmpty()
+                                val middle = comps.getOrNull(2).orEmpty()
+                                val built = listOf(given, middle, family).filter { it.isNotEmpty() }.joinToString(" ")
+                                if (built.isNotEmpty()) structuredNameFallback = built
+                            }
+                            "TEL" -> {
+                                if (decoded.isNotEmpty()) {
+                                    val phoneType = when {
+                                        paramsUpper.any { it.contains("WORK") } -> CommonDataKinds.Phone.TYPE_WORK
+                                        paramsUpper.any { it.contains("HOME") } -> CommonDataKinds.Phone.TYPE_HOME
+                                        paramsUpper.any { it.contains("CELL") || it.contains("MOBILE") } -> CommonDataKinds.Phone.TYPE_MOBILE
+                                        else -> CommonDataKinds.Phone.TYPE_MOBILE
+                                    }
+                                    phones.add(LabeledValue(decoded, phoneType))
+                                }
+                            }
+                            "EMAIL" -> {
+                                if (decoded.isNotEmpty()) {
+                                    val emailType = when {
+                                        paramsUpper.any { it.contains("WORK") } -> CommonDataKinds.Email.TYPE_WORK
+                                        paramsUpper.any { it.contains("HOME") } -> CommonDataKinds.Email.TYPE_HOME
+                                        else -> CommonDataKinds.Email.TYPE_OTHER
+                                    }
+                                    emails.add(LabeledValue(decoded, emailType))
+                                }
+                            }
+                            "ORG" -> org = decoded.split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+                            "TITLE" -> title = decoded
+                            "ADR" -> {
+                                val formatted = decoded.split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                                if (formatted.isNotEmpty() && address.isEmpty()) address = formatted
+                            }
+                            "BDAY" -> if (decoded.isNotEmpty() && birthday.isEmpty()) birthday = decoded
+                            "NOTE" -> note = decoded
                         }
                     }
                 }

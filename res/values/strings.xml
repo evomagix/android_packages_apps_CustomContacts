@@ -32,13 +32,21 @@
     <string name="email_hint">Email address</string>
     <string name="company_hint">Company</string>
     <string name="title_hint">Job title</string>
+    <string name="address_hint">Address</string>
+    <string name="birthday_hint">Birthday (YYYY-MM-DD)</string>
     <string name="note_hint">Notes</string>
     <string name="add_phone">Add phone</string>
     <string name="add_email">Add email</string>
+    <string name="type_mobile">Mobile</string>
+    <string name="type_home">Home</string>
+    <string name="type_work">Work</string>
+    <string name="type_other">Other</string>
     <string name="change_photo">Change photo</string>
     <string name="account_device">Device (Local)</string>
     <string name="phones">Phone numbers</string>
     <string name="emails">Emails</string>
+    <string name="address">Address</string>
+    <string name="birthday">Birthday</string>
     <string name="notes">Notes</string>
     <string name="save">Save</string>
     <string name="edit">Edit</string>
@@ -48,4 +56,13 @@
     <string name="delete_confirm_msg">This contact will be permanently deleted from your address book.</string>
     <string name="unnamed">Unnamed</string>
     <string name="copied">Copied to clipboard</string>
+    <string name="find_duplicates">Find duplicates</string>
+    <string name="duplicates_title">Duplicate contacts</string>
+    <string name="no_duplicates">No duplicates found</string>
+    <string name="no_duplicates_desc">Your address book is clean.</string>
+    <string name="duplicate_reason_phone">Same phone number</string>
+    <string name="duplicate_reason_name">Same name</string>
+    <string name="merge">Merge</string>
+    <string name="merge_all">Merge all</string>
+    <string name="merged_count">Merged %1$d contacts</string>
 </resources>

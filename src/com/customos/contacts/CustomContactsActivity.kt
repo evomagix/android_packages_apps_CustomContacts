@@ -17,7 +17,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.ContactsContract
+import android.provider.ContactsContract.CommonDataKinds
 import android.provider.Settings
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +48,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,7 +58,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -62,6 +69,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Message
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -80,6 +89,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -110,7 +120,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +130,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -125,40 +138,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private object AvatarCache {
+    private val maxKb = minOf(
+        (Runtime.getRuntime().maxMemory() / 1024L / 16L).toInt(),
+        16 * 1024,
+    ).coerceAtLeast(2048)
+
+    private val cache = object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String?): Bitmap? = if (key.isNullOrBlank()) null else cache.get(key)
+
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+
+    fun evictAll() {
+        cache.evictAll()
+    }
+}
+
 class CustomContactsActivity : ComponentActivity() {
+    private val intentState = mutableStateOf<Pair<Intent?, Int>>(null to 0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-
-        val action = intent?.action
-        val pickMode = action == Intent.ACTION_PICK || action == Intent.ACTION_GET_CONTENT
-        val pickPhone = intent?.type == ContactsContract.CommonDataKinds.Phone.CONTENT_TYPE
-        val insertMode = action == Intent.ACTION_INSERT || action == Intent.ACTION_INSERT_OR_EDIT
-        val viewContactId = if (action == Intent.ACTION_VIEW && intent?.data != null) {
-            runCatching { ContentUris.parseId(intent.data!!) }.getOrNull()
-        } else {
-            null
-        }
-        val initialEditPayload = if (insertMode) {
-            ContactEditPayload(
-                displayName = intent.getStringExtra(ContactsContract.Intents.Insert.NAME).orEmpty(),
-                phones = listOfNotNull(intent.getStringExtra(ContactsContract.Intents.Insert.PHONE)).ifEmpty { listOf("") },
-                emails = listOfNotNull(intent.getStringExtra(ContactsContract.Intents.Insert.EMAIL)),
-                company = intent.getStringExtra(ContactsContract.Intents.Insert.COMPANY).orEmpty(),
-                jobTitle = intent.getStringExtra(ContactsContract.Intents.Insert.JOB_TITLE).orEmpty(),
-                note = intent.getStringExtra(ContactsContract.Intents.Insert.NOTES).orEmpty(),
-            )
-        } else {
-            null
-        }
+        intentState.value = intent to 1
 
         setContent {
+            val (currentIntent, intentRevision) = intentState.value
             CustomContactsTheme {
                 CustomContactsApp(
-                    pickMode = pickMode,
-                    pickPhone = pickPhone,
-                    initialViewId = viewContactId,
-                    initialEditor = initialEditPayload,
+                    incomingIntent = currentIntent,
+                    intentRevision = intentRevision,
                     onPickResult = { uri ->
                         setResult(Activity.RESULT_OK, Intent().setData(uri))
                         finish()
@@ -166,6 +181,12 @@ class CustomContactsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intentState.value = intent to (intentState.value.second + 1)
     }
 }
 
@@ -194,15 +215,17 @@ private fun CustomContactsTheme(content: @Composable () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CustomContactsApp(
-    pickMode: Boolean,
-    pickPhone: Boolean,
-    initialViewId: Long?,
-    initialEditor: ContactEditPayload?,
+    incomingIntent: Intent?,
+    intentRevision: Int,
     onPickResult: (Uri) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+
+    val action = incomingIntent?.action
+    val pickMode = action == Intent.ACTION_PICK || action == Intent.ACTION_GET_CONTENT
+    val pickPhone = incomingIntent?.type == CommonDataKinds.Phone.CONTENT_TYPE
 
     var hasPerm by remember {
         mutableStateOf(
@@ -223,10 +246,12 @@ private fun CustomContactsApp(
 
     var contacts by remember { mutableStateOf<List<ContactSummary>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
-    var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites
-    var selectedContactId by remember { mutableStateOf(initialViewId) }
-    var editorPayload by remember { mutableStateOf(initialEditor) }
+    var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Google, 3=Device
+    var selectedContactId by remember { mutableStateOf<Long?>(null) }
+    var editorPayload by remember { mutableStateOf<ContactEditPayload?>(null) }
+    var showDuplicates by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var lastHandledRevision by remember { mutableIntStateOf(0) }
 
     fun reload() {
         if (!hasPerm) return
@@ -236,6 +261,61 @@ private fun CustomContactsApp(
     }
 
     LaunchedEffect(hasPerm) { reload() }
+
+    LaunchedEffect(intentRevision, hasPerm) {
+        if (intentRevision == 0 || intentRevision == lastHandledRevision) return@LaunchedEffect
+        val intent = incomingIntent ?: return@LaunchedEffect
+        when (intent.action) {
+            Intent.ACTION_INSERT, Intent.ACTION_INSERT_OR_EDIT -> {
+                lastHandledRevision = intentRevision
+                val phoneExtra = intent.getStringExtra(ContactsContract.Intents.Insert.PHONE)
+                val emailExtra = intent.getStringExtra(ContactsContract.Intents.Insert.EMAIL)
+                editorPayload = ContactEditPayload(
+                    displayName = intent.getStringExtra(ContactsContract.Intents.Insert.NAME).orEmpty(),
+                    phones = listOfNotNull(phoneExtra?.let { LabeledValue(it, CommonDataKinds.Phone.TYPE_MOBILE) })
+                        .ifEmpty { listOf(LabeledValue("", CommonDataKinds.Phone.TYPE_MOBILE)) },
+                    emails = listOfNotNull(emailExtra?.let { LabeledValue(it, CommonDataKinds.Email.TYPE_HOME) }),
+                    company = intent.getStringExtra(ContactsContract.Intents.Insert.COMPANY).orEmpty(),
+                    jobTitle = intent.getStringExtra(ContactsContract.Intents.Insert.JOB_TITLE).orEmpty(),
+                    address = intent.getStringExtra(ContactsContract.Intents.Insert.POSTAL).orEmpty(),
+                    note = intent.getStringExtra(ContactsContract.Intents.Insert.NOTES).orEmpty(),
+                )
+                showDuplicates = false
+            }
+            Intent.ACTION_VIEW -> {
+                if (!hasPerm) return@LaunchedEffect
+                lastHandledRevision = intentRevision
+                val dataUri = intent.data
+                if (dataUri != null) {
+                    val cid = withContext(Dispatchers.IO) { ContactsRepository.resolveContactId(context, dataUri) }
+                    if (cid != null) {
+                        selectedContactId = cid
+                        editorPayload = null
+                        showDuplicates = false
+                    }
+                }
+            }
+            Intent.ACTION_EDIT -> {
+                if (!hasPerm) return@LaunchedEffect
+                lastHandledRevision = intentRevision
+                val dataUri = intent.data
+                if (dataUri != null) {
+                    val payload = withContext(Dispatchers.IO) {
+                        val cid = ContactsRepository.resolveContactId(context, dataUri) ?: return@withContext null
+                        val detail = ContactsRepository.loadDetail(context, cid) ?: return@withContext null
+                        ContactsRepository.buildEditPayload(context, detail)
+                    }
+                    if (payload != null) {
+                        editorPayload = payload
+                        showDuplicates = false
+                    }
+                }
+            }
+            else -> {
+                lastHandledRevision = intentRevision
+            }
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -253,10 +333,23 @@ private fun CustomContactsApp(
         ContactEditorScreen(
             initial = payload,
             onCancel = { editorPayload = null },
-            onSaved = { savedId ->
+            onSaved = { savedId, photoUpdated ->
+                if (photoUpdated) AvatarCache.evictAll()
                 editorPayload = null
                 reload()
                 if (savedId != null) selectedContactId = savedId
+            },
+        )
+        return
+    }
+
+    if (showDuplicates) {
+        DuplicatesScreen(
+            contacts = contacts,
+            onBack = { showDuplicates = false },
+            onMerged = {
+                AvatarCache.evictAll()
+                reload()
             },
         )
         return
@@ -270,18 +363,11 @@ private fun CustomContactsApp(
                 reload()
             },
             onEdit = { detail ->
-                editorPayload = ContactEditPayload(
-                    existingContactId = detail.id,
-                    existingRawContactId = detail.rawContactId,
-                    accountName = detail.accountName,
-                    accountType = detail.accountType,
-                    displayName = detail.displayName,
-                    phones = detail.phones.map { it.first }.ifEmpty { listOf("") },
-                    emails = detail.emails.map { it.first },
-                    company = detail.company,
-                    jobTitle = detail.jobTitle,
-                    note = detail.note,
-                )
+                scope.launch {
+                    editorPayload = withContext(Dispatchers.IO) {
+                        ContactsRepository.buildEditPayload(context, detail)
+                    }
+                }
             },
             onDeleted = {
                 selectedContactId = null
@@ -312,6 +398,17 @@ private fun CustomContactsApp(
             if (ch != null && ch.isLetter()) ch.toString() else "#"
         }
     }
+
+    val sectionIndices = remember(grouped) {
+        val map = LinkedHashMap<String, Int>()
+        var idx = 0
+        grouped.forEach { (letter, list) ->
+            map[letter] = idx
+            idx += 1 + list.size
+        }
+        map
+    }
+    val listState = rememberLazyListState()
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -350,6 +447,14 @@ private fun CustomContactsApp(
                                                 snackbar.showSnackbar(context.getString(R.string.sync_no_google))
                                             }
                                         }
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.find_duplicates)) },
+                                    leadingIcon = { Icon(Icons.Rounded.MergeType, null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        showDuplicates = true
                                     },
                                 )
                                 DropdownMenuItem(
@@ -499,81 +604,202 @@ private fun CustomContactsApp(
                         }
                     }
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        grouped.forEach { (letter, list) ->
-                            item(key = "hdr_$letter") {
-                                Text(
-                                    text = letter,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp),
-                                )
-                            }
-                            items(list, key = { it.id }) { item ->
-                                Card(
-                                    onClick = {
-                                        if (pickMode) {
-                                            val uri = if (pickPhone) {
-                                                ContactsRepository.getFirstPhoneUri(context, item.id)
-                                                    ?: ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                    val showIndex = sectionIndices.size > 1
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                end = if (showIndex) 24.dp else 0.dp,
+                                bottom = 96.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            grouped.forEach { (letter, list) ->
+                                item(key = "hdr_$letter") {
+                                    Text(
+                                        text = letter,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp),
+                                    )
+                                }
+                                items(list, key = { it.id }) { item ->
+                                    Card(
+                                        onClick = {
+                                            if (pickMode) {
+                                                val uri = if (pickPhone) {
+                                                    ContactsRepository.getFirstPhoneUri(context, item.id)
+                                                        ?: ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                                                } else {
+                                                    ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                                                }
+                                                onPickResult(uri)
                                             } else {
-                                                ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                                                selectedContactId = item.id
                                             }
-                                            onPickResult(uri)
-                                        } else {
-                                            selectedContactId = item.id
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        },
+                                        shape = RoundedCornerShape(20.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        ),
                                     ) {
-                                        ContactAvatar(
-                                            name = item.displayName,
-                                            photoUri = item.photoUri,
-                                            size = 44.dp,
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.displayName.ifBlank { item.primaryPhone ?: stringResource(R.string.unnamed) },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ContactAvatar(
+                                                name = item.displayName,
+                                                photoUri = item.photoUri,
+                                                size = 44.dp,
                                             )
-                                            item.primaryPhone?.let { ph ->
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = ph,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    text = item.displayName.ifBlank { item.primaryPhone ?: stringResource(R.string.unnamed) },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                item.primaryPhone?.let { ph ->
+                                                    Text(
+                                                        text = ph,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            if (item.starred) {
+                                                Icon(
+                                                    Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
-                                        }
-                                        if (item.starred) {
-                                            Icon(
-                                                Icons.Rounded.Star,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
                                         }
                                     }
                                 }
                             }
                         }
+
+                        if (showIndex) {
+                            AlphabetFastScroller(
+                                letters = sectionIndices.keys.toList(),
+                                onLetterSelected = { letter ->
+                                    sectionIndices[letter]?.let { targetIdx ->
+                                        scope.launch { listState.scrollToItem(targetIdx) }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(vertical = 8.dp),
+                            )
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphabetFastScroller(
+    letters: List<String>,
+    onLetterSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var railHeightPx by remember { mutableIntStateOf(0) }
+    var activeLetter by remember { mutableStateOf<String?>(null) }
+
+    fun letterForY(y: Float): String? {
+        if (letters.isEmpty() || railHeightPx <= 0) return null
+        val fraction = (y / railHeightPx.toFloat()).coerceIn(0f, 0.9999f)
+        val idx = (fraction * letters.size).toInt().coerceIn(0, letters.lastIndex)
+        return letters[idx]
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        activeLetter?.let { letter ->
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = letter,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .width(20.dp)
+                    .padding(vertical = 6.dp)
+                    .onSizeChanged { railHeightPx = it.height }
+                    .pointerInput(letters) {
+                        detectTapGestures { offset ->
+                            letterForY(offset.y)?.let { letter ->
+                                onLetterSelected(letter)
+                            }
+                        }
+                    }
+                    .pointerInput(letters) {
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                letterForY(offset.y)?.let { letter ->
+                                    activeLetter = letter
+                                    onLetterSelected(letter)
+                                }
+                            },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                letterForY(change.position.y)?.let { letter ->
+                                    if (letter != activeLetter) {
+                                        activeLetter = letter
+                                        onLetterSelected(letter)
+                                    }
+                                }
+                            },
+                            onDragEnd = { activeLetter = null },
+                            onDragCancel = { activeLetter = null },
+                        )
+                    },
+            ) {
+                letters.forEach { letter ->
+                    val isSelected = letter == activeLetter
+                    Text(
+                        text = letter,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
             }
         }
@@ -587,16 +813,29 @@ private fun ContactAvatar(
     size: Dp,
 ) {
     val context = LocalContext.current
-    val bitmap by remember(photoUri) {
-        mutableStateOf<Bitmap?>(
-            photoUri?.let { uriStr ->
-                runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
-                }.getOrNull()
-            },
-        )
+    var bitmap by remember(photoUri) { mutableStateOf(AvatarCache.get(photoUri)) }
+
+    LaunchedEffect(photoUri) {
+        if (photoUri.isNullOrBlank()) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        val cached = AvatarCache.get(photoUri)
+        if (cached != null) {
+            bitmap = cached
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(photoUri))?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+        }
+        if (decoded != null) {
+            AvatarCache.put(photoUri, decoded)
+            bitmap = decoded
+        }
     }
 
     if (bitmap != null) {
@@ -623,6 +862,220 @@ private fun ContactAvatar(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 style = if (size >= 80.dp) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
             )
+        }
+    }
+}
+
+@Composable
+private fun phoneTypeLabel(type: Int, customLabel: String?): String = when (type) {
+    CommonDataKinds.Phone.TYPE_CUSTOM -> customLabel?.takeIf { it.isNotBlank() } ?: stringResource(R.string.type_other)
+    CommonDataKinds.Phone.TYPE_HOME -> stringResource(R.string.type_home)
+    CommonDataKinds.Phone.TYPE_WORK -> stringResource(R.string.type_work)
+    CommonDataKinds.Phone.TYPE_MOBILE -> stringResource(R.string.type_mobile)
+    else -> stringResource(R.string.type_other)
+}
+
+@Composable
+private fun emailTypeLabel(type: Int, customLabel: String?): String = when (type) {
+    CommonDataKinds.Email.TYPE_CUSTOM -> customLabel?.takeIf { it.isNotBlank() } ?: stringResource(R.string.type_other)
+    CommonDataKinds.Email.TYPE_HOME -> stringResource(R.string.type_home)
+    CommonDataKinds.Email.TYPE_WORK -> stringResource(R.string.type_work)
+    else -> stringResource(R.string.type_other)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DuplicatesScreen(
+    contacts: List<ContactSummary>,
+    onBack: () -> Unit,
+    onMerged: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var groups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
+    var merging by remember { mutableStateOf(false) }
+
+    LaunchedEffect(contacts) {
+        groups = withContext(Dispatchers.Default) {
+            ContactsRepository.findDuplicates(contacts)
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
+                    }
+                },
+                title = {
+                    Text(stringResource(R.string.duplicates_title), fontWeight = FontWeight.Bold)
+                },
+                actions = {
+                    if (groups.isNotEmpty()) {
+                        TextButton(
+                            enabled = !merging,
+                            onClick = {
+                                val currentGroups = groups
+                                merging = true
+                                scope.launch {
+                                    val totalMerged = withContext(Dispatchers.IO) {
+                                        var count = 0
+                                        currentGroups.forEach { g ->
+                                            if (ContactsRepository.mergeContacts(context, g.contacts.map { it.id }) != null) {
+                                                count += g.contacts.size
+                                            }
+                                        }
+                                        count
+                                    }
+                                    merging = false
+                                    onMerged()
+                                    snackbar.showSnackbar(context.getString(R.string.merged_count, totalMerged))
+                                }
+                            },
+                        ) {
+                            Text(stringResource(R.string.merge_all), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        if (groups.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(56.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.no_duplicates), fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.no_duplicates_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                items(groups, key = { it.key }) { group ->
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            if (group.reason == DuplicateReason.PHONE) {
+                                                R.string.duplicate_reason_phone
+                                            } else {
+                                                R.string.duplicate_reason_name
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                FilledTonalButton(
+                                    enabled = !merging,
+                                    onClick = {
+                                        merging = true
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                ContactsRepository.mergeContacts(context, group.contacts.map { it.id })
+                                            }
+                                            merging = false
+                                            onMerged()
+                                            snackbar.showSnackbar(
+                                                context.getString(R.string.merged_count, group.contacts.size),
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.merge))
+                                }
+                            }
+
+                            group.contacts.forEach { member ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    ContactAvatar(
+                                        name = member.displayName,
+                                        photoUri = member.photoUri,
+                                        size = 38.dp,
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = member.displayName.ifBlank {
+                                                member.primaryPhone ?: stringResource(R.string.unnamed)
+                                            },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        member.primaryPhone?.let { ph ->
+                                            Text(
+                                                text = ph,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (member.accountType == "com.google") {
+                                            "Google"
+                                        } else {
+                                            stringResource(R.string.filter_device)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -745,8 +1198,8 @@ private fun ContactDetailScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                val primaryPhone = d.phones.firstOrNull()?.first
-                val primaryEmail = d.emails.firstOrNull()?.first
+                val primaryPhone = d.phones.firstOrNull()?.value
+                val primaryEmail = d.emails.firstOrNull()?.value
 
                 QuickActionPill(
                     icon = Icons.Rounded.Call,
@@ -815,22 +1268,29 @@ private fun ContactDetailScreen(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
-                        d.phones.forEach { (num, _) ->
+                        d.phones.forEach { phone ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")))
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.value}")))
                                     },
                             ) {
                                 Icon(Icons.Rounded.Call, null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
-                                Text(num, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(phone.value, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = phoneTypeLabel(phone.type, phone.label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 IconButton(
                                     onClick = {
                                         val cm = context.getSystemService(ClipboardManager::class.java)
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Phone", num))
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Phone", phone.value))
                                         scope.launch { snackbar.showSnackbar(context.getString(R.string.copied)) }
                                     },
                                 ) {
@@ -856,19 +1316,91 @@ private fun ContactDetailScreen(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
-                        d.emails.forEach { (em, _) ->
+                        d.emails.forEach { em ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$em")))
+                                        context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${em.value}")))
                                     },
                             ) {
                                 Icon(Icons.Rounded.Email, null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
-                                Text(em, style = MaterialTheme.typography.bodyLarge)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(em.value, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        text = emailTypeLabel(em.type, em.label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (d.address.isNotBlank()) {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.address),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        val geo = Uri.parse("geo:0,0?q=${Uri.encode(d.address)}")
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, geo))
+                                    }
+                                },
+                        ) {
+                            Icon(Icons.Rounded.LocationOn, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(d.address, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Address", d.address))
+                                    scope.launch { snackbar.showSnackbar(context.getString(R.string.copied)) }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (d.birthday.isNotBlank()) {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.birthday),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Cake, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(d.birthday, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -944,7 +1476,7 @@ private fun QuickActionPill(
 private fun ContactEditorScreen(
     initial: ContactEditPayload,
     onCancel: () -> Unit,
-    onSaved: (Long?) -> Unit,
+    onSaved: (Long?, Boolean) -> Unit,
 ) {
     BackHandler(onBack = onCancel)
     val context = LocalContext.current
@@ -959,22 +1491,57 @@ private fun ContactEditorScreen(
         )
     }
     var name by remember { mutableStateOf(initial.displayName) }
-    var phones by remember { mutableStateOf(initial.phones.ifEmpty { listOf("") }) }
-    var emails by remember { mutableStateOf(initial.emails.ifEmpty { listOf("") }) }
+    var phones by remember {
+        mutableStateOf(initial.phones.ifEmpty { listOf(LabeledValue("", CommonDataKinds.Phone.TYPE_MOBILE)) })
+    }
+    var emails by remember {
+        mutableStateOf(initial.emails.ifEmpty { listOf(LabeledValue("", CommonDataKinds.Email.TYPE_HOME)) })
+    }
     var company by remember { mutableStateOf(initial.company) }
     var jobTitle by remember { mutableStateOf(initial.jobTitle) }
+    var address by remember { mutableStateOf(initial.address) }
+    var birthday by remember { mutableStateOf(initial.birthday) }
     var note by remember { mutableStateOf(initial.note) }
     var photoBytes by remember { mutableStateOf(initial.photoBytes) }
+    var photoChanged by remember { mutableStateOf(initial.photoChanged) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(photoBytes) {
+        val bytes = photoBytes
+        previewBitmap = if (bytes != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                photoBytes = withContext(Dispatchers.IO) { ContactsRepository.compressPhotoUri(context, uri) }
+                val compressed = withContext(Dispatchers.IO) { ContactsRepository.compressPhotoUri(context, uri) }
+                if (compressed != null) {
+                    photoBytes = compressed
+                    photoChanged = true
+                }
             }
         }
     }
+
+    val phoneTypeChoices = listOf(
+        CommonDataKinds.Phone.TYPE_MOBILE to stringResource(R.string.type_mobile),
+        CommonDataKinds.Phone.TYPE_HOME to stringResource(R.string.type_home),
+        CommonDataKinds.Phone.TYPE_WORK to stringResource(R.string.type_work),
+        CommonDataKinds.Phone.TYPE_OTHER to stringResource(R.string.type_other),
+    )
+    val emailTypeChoices = listOf(
+        CommonDataKinds.Email.TYPE_HOME to stringResource(R.string.type_home),
+        CommonDataKinds.Email.TYPE_WORK to stringResource(R.string.type_work),
+        CommonDataKinds.Email.TYPE_OTHER to stringResource(R.string.type_other),
+    )
 
     Scaffold(
         topBar = {
@@ -994,7 +1561,7 @@ private fun ContactEditorScreen(
                 },
                 actions = {
                     Button(
-                        enabled = name.isNotBlank() || phones.any { it.isNotBlank() },
+                        enabled = name.isNotBlank() || phones.any { it.value.isNotBlank() },
                         onClick = {
                             scope.launch {
                                 val id = withContext(Dispatchers.IO) {
@@ -1010,12 +1577,15 @@ private fun ContactEditorScreen(
                                             emails = emails,
                                             company = company,
                                             jobTitle = jobTitle,
+                                            address = address,
+                                            birthday = birthday,
                                             note = note,
                                             photoBytes = photoBytes,
+                                            photoChanged = photoChanged,
                                         ),
                                     )
                                 }
-                                onSaved(id)
+                                onSaved(id, photoChanged)
                             }
                         },
                         modifier = Modifier.padding(end = 8.dp),
@@ -1041,9 +1611,7 @@ private fun ContactEditorScreen(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(88.dp),
                 ) {
-                    val bmp = remember(photoBytes) {
-                        photoBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    }
+                    val bmp = previewBitmap
                     if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -1088,10 +1656,16 @@ private fun ContactEditorScreen(
             )
 
             phones.forEachIndexed { idx, ph ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                var typeMenuOpen by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     OutlinedTextField(
-                        value = ph,
-                        onValueChange = { v -> phones = phones.toMutableList().also { it[idx] = v } },
+                        value = ph.value,
+                        onValueChange = { v ->
+                            phones = phones.toMutableList().also { it[idx] = ph.copy(value = v) }
+                        },
                         label = { Text(stringResource(R.string.phone_hint)) },
                         leadingIcon = { Icon(Icons.Rounded.Call, null) },
                         singleLine = true,
@@ -1099,6 +1673,35 @@ private fun ContactEditorScreen(
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.weight(1f),
                     )
+                    Box {
+                        FilterChip(
+                            selected = false,
+                            onClick = { typeMenuOpen = true },
+                            label = {
+                                Text(
+                                    phoneTypeLabel(ph.type, ph.label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = typeMenuOpen,
+                            onDismissRequest = { typeMenuOpen = false },
+                        ) {
+                            phoneTypeChoices.forEach { (typeId, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        typeMenuOpen = false
+                                        phones = phones.toMutableList().also {
+                                            it[idx] = ph.copy(type = typeId, label = null)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                     if (phones.size > 1) {
                         IconButton(onClick = { phones = phones.toMutableList().also { it.removeAt(idx) } }) {
                             Icon(Icons.Rounded.Close, null)
@@ -1106,17 +1709,25 @@ private fun ContactEditorScreen(
                     }
                 }
             }
-            OutlinedButton(onClick = { phones = phones + "" }) {
+            OutlinedButton(
+                onClick = { phones = phones + LabeledValue("", CommonDataKinds.Phone.TYPE_MOBILE) },
+            ) {
                 Icon(Icons.Rounded.Add, null)
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.add_phone))
             }
 
             emails.forEachIndexed { idx, em ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                var typeMenuOpen by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     OutlinedTextField(
-                        value = em,
-                        onValueChange = { v -> emails = emails.toMutableList().also { it[idx] = v } },
+                        value = em.value,
+                        onValueChange = { v ->
+                            emails = emails.toMutableList().also { it[idx] = em.copy(value = v) }
+                        },
                         label = { Text(stringResource(R.string.email_hint)) },
                         leadingIcon = { Icon(Icons.Rounded.Email, null) },
                         singleLine = true,
@@ -1124,6 +1735,35 @@ private fun ContactEditorScreen(
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.weight(1f),
                     )
+                    Box {
+                        FilterChip(
+                            selected = false,
+                            onClick = { typeMenuOpen = true },
+                            label = {
+                                Text(
+                                    emailTypeLabel(em.type, em.label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = typeMenuOpen,
+                            onDismissRequest = { typeMenuOpen = false },
+                        ) {
+                            emailTypeChoices.forEach { (typeId, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        typeMenuOpen = false
+                                        emails = emails.toMutableList().also {
+                                            it[idx] = em.copy(type = typeId, label = null)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                     if (emails.size > 1) {
                         IconButton(onClick = { emails = emails.toMutableList().also { it.removeAt(idx) } }) {
                             Icon(Icons.Rounded.Close, null)
@@ -1131,7 +1771,9 @@ private fun ContactEditorScreen(
                     }
                 }
             }
-            OutlinedButton(onClick = { emails = emails + "" }) {
+            OutlinedButton(
+                onClick = { emails = emails + LabeledValue("", CommonDataKinds.Email.TYPE_HOME) },
+            ) {
                 Icon(Icons.Rounded.Add, null)
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.add_email))
@@ -1150,6 +1792,24 @@ private fun ContactEditorScreen(
                 value = jobTitle,
                 onValueChange = { jobTitle = it },
                 label = { Text(stringResource(R.string.title_hint)) },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = address,
+                onValueChange = { address = it },
+                label = { Text(stringResource(R.string.address_hint)) },
+                leadingIcon = { Icon(Icons.Rounded.LocationOn, null) },
+                minLines = 2,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = birthday,
+                onValueChange = { birthday = it },
+                label = { Text(stringResource(R.string.birthday_hint)) },
+                leadingIcon = { Icon(Icons.Rounded.Cake, null) },
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth(),

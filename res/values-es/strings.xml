@@ -32,13 +32,21 @@
     <string name="email_hint">Correo electrónico</string>
     <string name="company_hint">Empresa</string>
     <string name="title_hint">Cargo</string>
+    <string name="address_hint">Dirección</string>
+    <string name="birthday_hint">Cumpleaños (AAAA-MM-DD)</string>
     <string name="note_hint">Notas</string>
     <string name="add_phone">Añadir teléfono</string>
     <string name="add_email">Añadir correo</string>
+    <string name="type_mobile">Móvil</string>
+    <string name="type_home">Casa</string>
+    <string name="type_work">Trabajo</string>
+    <string name="type_other">Otro</string>
     <string name="change_photo">Cambiar foto</string>
     <string name="account_device">Dispositivo (Local)</string>
     <string name="phones">Teléfonos</string>
     <string name="emails">Correos</string>
+    <string name="address">Dirección</string>
+    <string name="birthday">Cumpleaños</string>
     <string name="notes">Notas</string>
     <string name="save">Guardar</string>
     <string name="edit">Editar</string>
@@ -48,4 +56,13 @@
     <string name="delete_confirm_msg">Este contacto se eliminará permanentemente de tu agenda.</string>
     <string name="unnamed">Sin nombre</string>
     <string name="copied">Copiado al portapapeles</string>
+    <string name="find_duplicates">Buscar duplicados</string>
+    <string name="duplicates_title">Contactos duplicados</string>
+    <string name="no_duplicates">No se encontraron duplicados</string>
+    <string name="no_duplicates_desc">Tu agenda está limpia.</string>
+    <string name="duplicate_reason_phone">Mismo número de teléfono</string>
+    <string name="duplicate_reason_name">Mismo nombre</string>
+    <string name="merge">Combinar</string>
+    <string name="merge_all">Combinar todos</string>
+    <string name="merged_count">%1$d contactos combinados</string>
 </resources>
