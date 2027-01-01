@@ -65,4 +65,25 @@
     <string name="merge">Combinar</string>
     <string name="merge_all">Combinar todos</string>
     <string name="merged_count">%1$d contactos combinados</string>
+    <string name="group_contacts">Agrupar contactos</string>
+    <string name="group_duplicates">Agrupar / Duplicados</string>
+    <string name="group_action">Agrupar</string>
+    <string name="group_selected_count">Agrupar (%1$d)</string>
+    <string name="selected_count">%1$d seleccionados</string>
+    <string name="group_auto_title">Agrupar automáticamente</string>
+    <string name="group_auto_desc">Vincula contactos duplicados entre cuentas sin perder ningún dato.</string>
+    <string name="group_manual_title">Agrupar manualmente</string>
+    <string name="group_manual_desc">Selecciona contactos de la lista para vincularlos.</string>
+    <string name="group_all">Agrupar todos (%1$d)</string>
+    <string name="no_auto_groups">No hay contactos para agrupar automáticamente</string>
+    <string name="contacts_grouped">%1$d contactos agrupados</string>
+    <string name="groups_auto_grouped">%1$d grupo(s) agrupados automáticamente</string>
+    <string name="group_failed">No se pudieron agrupar los contactos</string>
+    <string name="linked_contacts_badge">Agrupado (%1$d)</string>
+    <string name="separate">Desagrupar</string>
+    <string name="separate_confirm_title">¿Desagrupar contacto?</string>
+    <string name="separate_confirm_msg">Los contactos vinculados volverán a mostrarse por separado sin borrar ningún dato.</string>
+    <string name="contact_separated">Contacto desagrupado</string>
+    <string name="separate_failed">No se pudo desagrupar el contacto</string>
+    <string name="close">Cerrar</string>
 </resources>

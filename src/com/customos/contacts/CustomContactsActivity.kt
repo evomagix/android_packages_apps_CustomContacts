@@ -26,9 +26,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -41,6 +43,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +60,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
@@ -69,6 +73,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Message
@@ -76,6 +82,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -85,6 +92,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,6 +101,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -212,7 +222,7 @@ private fun CustomContactsTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun CustomContactsApp(
     incomingIntent: Intent?,
@@ -250,8 +260,21 @@ private fun CustomContactsApp(
     var selectedContactId by remember { mutableStateOf<Long?>(null) }
     var editorPayload by remember { mutableStateOf<ContactEditPayload?>(null) }
     var showDuplicates by remember { mutableStateOf(false) }
+    var showGroupDialog by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var groupingBusy by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var lastHandledRevision by remember { mutableIntStateOf(0) }
+
+    fun toggleSelection(id: Long) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
 
     fun reload() {
         if (!hasPerm) return
@@ -373,6 +396,14 @@ private fun CustomContactsApp(
                 selectedContactId = null
                 reload()
             },
+            onUnlinked = {
+                selectedContactId = null
+                AvatarCache.evictAll()
+                reload()
+                scope.launch {
+                    snackbar.showSnackbar(context.getString(R.string.contact_separated))
+                }
+            },
         )
         return
     }
@@ -413,93 +444,171 @@ private fun CustomContactsApp(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        stringResource(if (pickMode) R.string.pick_contact else R.string.app_name),
-                        fontWeight = FontWeight.Bold,
-                    )
-                },
-                actions = {
-                    if (!pickMode && hasPerm) {
-                        Box {
-                            IconButton(onClick = { menuExpanded = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = null)
+            if (selectionMode) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cancel))
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.selected_count, selectedIds.size),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    actions = {
+                        Button(
+                            enabled = selectedIds.size >= 2 && !groupingBusy,
+                            onClick = {
+                                val idsToLink = selectedIds.toList()
+                                groupingBusy = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        ContactsRepository.linkContacts(context, idsToLink)
+                                    }
+                                    groupingBusy = false
+                                    selectionMode = false
+                                    selectedIds = emptySet()
+                                    if (ok) {
+                                        AvatarCache.evictAll()
+                                        reload()
+                                        snackbar.showSnackbar(
+                                            context.getString(R.string.contacts_grouped, idsToLink.size),
+                                        )
+                                    } else {
+                                        snackbar.showSnackbar(context.getString(R.string.group_failed))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.group_selected_count, selectedIds.size))
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                )
+            } else {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            stringResource(if (pickMode) R.string.pick_contact else R.string.app_name),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    actions = {
+                        if (!pickMode && hasPerm) {
+                            IconButton(onClick = { showGroupDialog = true }) {
+                                Icon(
+                                    Icons.Rounded.Link,
+                                    contentDescription = stringResource(R.string.group_duplicates),
+                                )
                             }
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.sync_now)) },
-                                    leadingIcon = { Icon(Icons.Rounded.Sync, null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        scope.launch {
-                                            val synced = withContext(Dispatchers.IO) {
-                                                ContactsRepository.triggerGoogleSync(context)
+                            Box {
+                                IconButton(onClick = { menuExpanded = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = null)
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.group_contacts)) },
+                                        leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            selectionMode = true
+                                            selectedIds = emptySet()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.group_duplicates)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Link, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            showGroupDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sync_now)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Sync, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            scope.launch {
+                                                val synced = withContext(Dispatchers.IO) {
+                                                    ContactsRepository.triggerGoogleSync(context)
+                                                }
+                                                if (synced > 0) {
+                                                    snackbar.showSnackbar(context.getString(R.string.sync_started, synced))
+                                                    delay(1800)
+                                                    reload()
+                                                } else {
+                                                    snackbar.showSnackbar(context.getString(R.string.sync_no_google))
+                                                }
                                             }
-                                            if (synced > 0) {
-                                                snackbar.showSnackbar(context.getString(R.string.sync_started, synced))
-                                                delay(1800)
-                                                reload()
-                                            } else {
-                                                snackbar.showSnackbar(context.getString(R.string.sync_no_google))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.find_duplicates)) },
+                                        leadingIcon = { Icon(Icons.Rounded.MergeType, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            showDuplicates = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.import_vcf)) },
+                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.export_vcf)) },
+                                        leadingIcon = { Icon(Icons.Rounded.FileUpload, null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            scope.launch {
+                                                val file = withContext(Dispatchers.IO) {
+                                                    val details = contacts.mapNotNull { ContactsRepository.loadDetail(context, it.id) }
+                                                    ContactsRepository.exportVcf(context, details, "CustomOS_Contacts.vcf")
+                                                }
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "com.customos.contacts.fileprovider",
+                                                    file,
+                                                )
+                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/x-vcard"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(Intent.createChooser(share, file.name))
                                             }
-                                        }
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.find_duplicates)) },
-                                    leadingIcon = { Icon(Icons.Rounded.MergeType, null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        showDuplicates = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.import_vcf)) },
-                                    leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        importLauncher.launch(arrayOf("text/x-vcard", "text/vcard", "*/*"))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.export_vcf)) },
-                                    leadingIcon = { Icon(Icons.Rounded.FileUpload, null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        scope.launch {
-                                            val file = withContext(Dispatchers.IO) {
-                                                val details = contacts.mapNotNull { ContactsRepository.loadDetail(context, it.id) }
-                                                ContactsRepository.exportVcf(context, details, "CustomOS_Contacts.vcf")
-                                            }
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "com.customos.contacts.fileprovider",
-                                                file,
-                                            )
-                                            val share = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/x-vcard"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(share, file.name))
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                )
+            }
         },
         floatingActionButton = {
-            if (!pickMode && hasPerm) {
+            if (!pickMode && hasPerm && !selectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = { editorPayload = ContactEditPayload() },
                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -626,24 +735,42 @@ private fun CustomContactsApp(
                                     )
                                 }
                                 items(list, key = { it.id }) { item ->
+                                    val isSelected = item.id in selectedIds
                                     Card(
-                                        onClick = {
-                                            if (pickMode) {
-                                                val uri = if (pickPhone) {
-                                                    ContactsRepository.getFirstPhoneUri(context, item.id)
-                                                        ?: ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
-                                                } else {
-                                                    ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
-                                                }
-                                                onPickResult(uri)
-                                            } else {
-                                                selectedContactId = item.id
-                                            }
-                                        },
                                         shape = RoundedCornerShape(20.dp),
                                         colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            containerColor = if (selectionMode && isSelected) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerLow
+                                            },
                                         ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (selectionMode) {
+                                                        toggleSelection(item.id)
+                                                    } else if (pickMode) {
+                                                        val uri = if (pickPhone) {
+                                                            ContactsRepository.getFirstPhoneUri(context, item.id)
+                                                                ?: ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                                                        } else {
+                                                            ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, item.id)
+                                                        }
+                                                        onPickResult(uri)
+                                                    } else {
+                                                        selectedContactId = item.id
+                                                    }
+                                                },
+                                                onLongClick = {
+                                                    if (!pickMode && !selectionMode) {
+                                                        selectionMode = true
+                                                        selectedIds = setOf(item.id)
+                                                    }
+                                                },
+                                            ),
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -651,6 +778,13 @@ private fun CustomContactsApp(
                                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            if (selectionMode) {
+                                                Checkbox(
+                                                    checked = isSelected,
+                                                    onCheckedChange = { toggleSelection(item.id) },
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                            }
                                             ContactAvatar(
                                                 name = item.displayName,
                                                 photoUri = item.photoUri,
@@ -705,6 +839,293 @@ private fun CustomContactsApp(
             }
         }
     }
+
+    if (showGroupDialog) {
+        GroupContactsDialog(
+            onDismiss = { showGroupDialog = false },
+            onStartManualGrouping = {
+                showGroupDialog = false
+                selectionMode = true
+                selectedIds = emptySet()
+            },
+            onGrouped = { message ->
+                AvatarCache.evictAll()
+                reload()
+                scope.launch { snackbar.showSnackbar(message) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GroupContactsDialog(
+    onDismiss: () -> Unit,
+    onStartManualGrouping: () -> Unit,
+    onGrouped: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var candidateGroups by remember { mutableStateOf<List<List<ContactSummary>>>(emptyList()) }
+
+    fun refreshCandidates() {
+        scope.launch {
+            loading = true
+            candidateGroups = withContext(Dispatchers.IO) {
+                ContactsRepository.findAutoGroupCandidates(context)
+            }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshCandidates() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.group_duplicates), fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Manual grouping shortcut
+                Card(
+                    onClick = onStartManualGrouping,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.SelectAll,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.group_manual_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = stringResource(R.string.group_manual_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Automatic grouping section
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.group_auto_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.group_auto_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                when {
+                    loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    candidateGroups.isEmpty() -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.no_auto_groups),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    else -> {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                val snapshot = candidateGroups
+                                busy = true
+                                scope.launch {
+                                    val count = withContext(Dispatchers.IO) {
+                                        ContactsRepository.autoGroupAll(context, snapshot)
+                                    }
+                                    busy = false
+                                    refreshCandidates()
+                                    if (count > 0) {
+                                        onGrouped(context.getString(R.string.groups_auto_grouped, count))
+                                    } else {
+                                        onGrouped(context.getString(R.string.group_failed))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.group_all, candidateGroups.size))
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(
+                                items = candidateGroups,
+                                key = { grp -> grp.map { it.id }.sorted().joinToString("_") },
+                            ) { group ->
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        group.forEach { member ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                ContactAvatar(
+                                                    name = member.displayName,
+                                                    photoUri = member.photoUri,
+                                                    size = 32.dp,
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = member.displayName.ifBlank {
+                                                            member.primaryPhone
+                                                                ?: member.emails.firstOrNull()
+                                                                ?: stringResource(R.string.unnamed)
+                                                        },
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    val subtitle = member.primaryPhone ?: member.emails.firstOrNull()
+                                                    if (!subtitle.isNullOrBlank()) {
+                                                        Text(
+                                                            text = subtitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (member.accountType == "com.google") {
+                                                        "Google"
+                                                    } else {
+                                                        stringResource(R.string.filter_device)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            FilledTonalButton(
+                                                enabled = !busy,
+                                                onClick = {
+                                                    val ids = group.map { it.id }
+                                                    busy = true
+                                                    scope.launch {
+                                                        val ok = withContext(Dispatchers.IO) {
+                                                            ContactsRepository.linkContacts(context, ids)
+                                                        }
+                                                        busy = false
+                                                        refreshCandidates()
+                                                        if (ok) {
+                                                            onGrouped(
+                                                                context.getString(R.string.contacts_grouped, ids.size),
+                                                            )
+                                                        } else {
+                                                            onGrouped(context.getString(R.string.group_failed))
+                                                        }
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(Icons.Rounded.Link, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(stringResource(R.string.group_action))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.close))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1087,16 +1508,24 @@ private fun ContactDetailScreen(
     onBack: () -> Unit,
     onEdit: (ContactDetail) -> Unit,
     onDeleted: () -> Unit,
+    onUnlinked: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var detail by remember { mutableStateOf<ContactDetail?>(null) }
+    var rawContactCount by remember { mutableIntStateOf(1) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmUnlink by remember { mutableStateOf(false) }
 
     LaunchedEffect(contactId) {
-        detail = withContext(Dispatchers.IO) { ContactsRepository.loadDetail(context, contactId) }
+        val (loadedDetail, count) = withContext(Dispatchers.IO) {
+            ContactsRepository.loadDetail(context, contactId) to
+                ContactsRepository.getRawContactCount(context, contactId)
+        }
+        detail = loadedDetail
+        rawContactCount = count
     }
 
     Scaffold(
@@ -1188,6 +1617,52 @@ private fun ContactDetailScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
+                }
+            }
+
+            if (rawContactCount > 1) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Link,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.linked_contacts_badge, rawContactCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { confirmUnlink = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.LinkOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.separate),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
 
@@ -1446,6 +1921,34 @@ private fun ContactDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (confirmUnlink) {
+        AlertDialog(
+            onDismissRequest = { confirmUnlink = false },
+            title = { Text(stringResource(R.string.separate_confirm_title)) },
+            text = { Text(stringResource(R.string.separate_confirm_msg)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmUnlink = false
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                ContactsRepository.unlinkContact(context, contactId)
+                            }
+                            if (ok) {
+                                onUnlinked()
+                            } else {
+                                snackbar.showSnackbar(context.getString(R.string.separate_failed))
+                            }
+                        }
+                    },
+                ) { Text(stringResource(R.string.separate)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnlink = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

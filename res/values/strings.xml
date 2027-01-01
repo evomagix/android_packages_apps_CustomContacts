@@ -65,4 +65,25 @@
     <string name="merge">Merge</string>
     <string name="merge_all">Merge all</string>
     <string name="merged_count">Merged %1$d contacts</string>
+    <string name="group_contacts">Group contacts</string>
+    <string name="group_duplicates">Group / Duplicates</string>
+    <string name="group_action">Group</string>
+    <string name="group_selected_count">Group (%1$d)</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="group_auto_title">Auto-group</string>
+    <string name="group_auto_desc">Link duplicate contacts across accounts without losing any data.</string>
+    <string name="group_manual_title">Group manually</string>
+    <string name="group_manual_desc">Select contacts from the list to link them together.</string>
+    <string name="group_all">Group all (%1$d)</string>
+    <string name="no_auto_groups">No contacts to auto-group</string>
+    <string name="contacts_grouped">%1$d contacts grouped</string>
+    <string name="groups_auto_grouped">%1$d group(s) automatically grouped</string>
+    <string name="group_failed">Could not group contacts</string>
+    <string name="linked_contacts_badge">Linked (%1$d)</string>
+    <string name="separate">Separate</string>
+    <string name="separate_confirm_title">Separate contact?</string>
+    <string name="separate_confirm_msg">The linked contacts will be split back into individual entries without deleting any data.</string>
+    <string name="contact_separated">Contact separated</string>
+    <string name="separate_failed">Could not separate contact</string>
+    <string name="close">Close</string>
 </resources>

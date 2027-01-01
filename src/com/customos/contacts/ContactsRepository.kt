@@ -35,6 +35,7 @@ data class ContactSummary(
     val photoUri: String?,
     val primaryPhone: String?,
     val phones: List<String>,
+    val emails: List<String> = emptyList(),
     val accountName: String? = null,
     val accountType: String? = null,
 )
@@ -165,6 +166,7 @@ object ContactsRepository {
     fun loadContacts(context: Context): List<ContactSummary> {
         val cr = context.contentResolver
         val phoneMap = HashMap<Long, MutableList<String>>()
+        val emailMap = HashMap<Long, MutableList<String>>()
         val accountMap = HashMap<Long, Pair<String?, String?>>()
 
         cr.query(
@@ -208,6 +210,25 @@ object ContactsRepository {
             }
         }
 
+        cr.query(
+            CommonDataKinds.Email.CONTENT_URI,
+            arrayOf(CommonDataKinds.Email.CONTACT_ID, CommonDataKinds.Email.ADDRESS),
+            null,
+            null,
+            null,
+        )?.use { c ->
+            val idIdx = c.getColumnIndex(CommonDataKinds.Email.CONTACT_ID)
+            val addrIdx = c.getColumnIndex(CommonDataKinds.Email.ADDRESS)
+            while (c.moveToNext()) {
+                val cid = c.getLong(idIdx)
+                val addr = c.getString(addrIdx)?.trim().orEmpty()
+                if (addr.isNotEmpty()) {
+                    val list = emailMap.getOrPut(cid) { mutableListOf() }
+                    if (list.none { it.equals(addr, ignoreCase = true) }) list.add(addr)
+                }
+            }
+        }
+
         val out = mutableListOf<ContactSummary>()
         cr.query(
             ContactsContract.Contacts.CONTENT_URI,
@@ -230,8 +251,9 @@ object ContactsRepository {
             while (c.moveToNext()) {
                 val id = c.getLong(idIdx)
                 val phones = phoneMap[id] ?: emptyList()
+                val emails = emailMap[id] ?: emptyList()
                 val name = c.getString(nameIdx)?.trim().orEmpty()
-                if (name.isEmpty() && phones.isEmpty()) continue
+                if (name.isEmpty() && phones.isEmpty() && emails.isEmpty()) continue
                 val accPair = accountMap[id]
                 out.add(
                     ContactSummary(
@@ -242,6 +264,7 @@ object ContactsRepository {
                         photoUri = c.getString(photoIdx),
                         primaryPhone = phones.firstOrNull(),
                         phones = phones,
+                        emails = emails,
                         accountName = accPair?.first,
                         accountType = accPair?.second,
                     ),
@@ -1020,6 +1043,167 @@ object ContactsRepository {
             }
         }
         return imported
+    }
+
+    private fun getRawContactIdsForContacts(context: Context, contactIds: List<Long>): List<Long> {
+        val distinctIds = contactIds.distinct()
+        if (distinctIds.isEmpty()) return emptyList()
+        val rawIds = LinkedHashSet<Long>()
+        distinctIds.chunked(100).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            context.contentResolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(ContactsContract.RawContacts._ID),
+                "${ContactsContract.RawContacts.CONTACT_ID} IN ($placeholders) AND ${ContactsContract.RawContacts.DELETED} = 0",
+                args,
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    rawIds.add(c.getLong(0))
+                }
+            }
+        }
+        return rawIds.toList()
+    }
+
+    fun getRawContactCount(context: Context, contactId: Long): Int {
+        context.contentResolver.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            arrayOf(ContactsContract.RawContacts._ID),
+            "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+            arrayOf(contactId.toString()),
+            null,
+        )?.use { c ->
+            return c.count
+        }
+        return 0
+    }
+
+    fun linkContacts(context: Context, contactIds: List<Long>): Boolean {
+        val rawIds = getRawContactIdsForContacts(context, contactIds)
+        if (rawIds.size < 2) return false
+        val firstRawId = rawIds.first()
+        val ops = ArrayList<ContentProviderOperation>(rawIds.size - 1)
+        for (i in 1 until rawIds.size) {
+            ops.add(
+                ContentProviderOperation.newUpdate(ContactsContract.AggregationExceptions.CONTENT_URI)
+                    .withValue(
+                        ContactsContract.AggregationExceptions.TYPE,
+                        ContactsContract.AggregationExceptions.TYPE_KEEP_TOGETHER,
+                    )
+                    .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID1, firstRawId)
+                    .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID2, rawIds[i])
+                    .build(),
+            )
+        }
+        return runCatching {
+            context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun unlinkContact(context: Context, contactId: Long): Boolean {
+        val rawIds = getRawContactIdsForContacts(context, listOf(contactId))
+        if (rawIds.size < 2) return false
+        val ops = ArrayList<ContentProviderOperation>()
+        for (i in 0 until rawIds.size) {
+            for (j in i + 1 until rawIds.size) {
+                ops.add(
+                    ContentProviderOperation.newUpdate(ContactsContract.AggregationExceptions.CONTENT_URI)
+                        .withValue(
+                            ContactsContract.AggregationExceptions.TYPE,
+                            ContactsContract.AggregationExceptions.TYPE_KEEP_SEPARATE,
+                        )
+                        .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID1, rawIds[i])
+                        .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID2, rawIds[j])
+                        .build(),
+                )
+            }
+        }
+        if (ops.isEmpty()) return false
+        return runCatching {
+            context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun findAutoGroupCandidates(context: Context): List<List<ContactSummary>> {
+        val contacts = loadContacts(context)
+        val n = contacts.size
+        if (n < 2) return emptyList()
+
+        val parent = IntArray(n) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) r = parent[r]
+            var cur = x
+            while (parent[cur] != r) {
+                val next = parent[cur]
+                parent[cur] = r
+                cur = next
+            }
+            return r
+        }
+
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) parent[rb] = ra
+        }
+
+        val phoneGroups = HashMap<String, MutableList<Int>>()
+        val emailGroups = HashMap<String, MutableList<Int>>()
+        val nameGroups = HashMap<String, MutableList<Int>>()
+
+        contacts.forEachIndexed { idx, c ->
+            c.phones.map { normalizePhone(it) }.filter { it.isNotEmpty() }.distinct().forEach { norm ->
+                phoneGroups.getOrPut(norm) { mutableListOf() }.add(idx)
+            }
+            c.emails.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().forEach { norm ->
+                emailGroups.getOrPut(norm) { mutableListOf() }.add(idx)
+            }
+            val normName = normalizeName(c.displayName)
+            if (normName.isNotEmpty()) {
+                nameGroups.getOrPut(normName) { mutableListOf() }.add(idx)
+            }
+        }
+
+        phoneGroups.values.forEach { list ->
+            for (i in 1 until list.size) union(list[0], list[i])
+        }
+        emailGroups.values.forEach { list ->
+            for (i in 1 until list.size) union(list[0], list[i])
+        }
+        nameGroups.values.forEach { list ->
+            for (i in 1 until list.size) union(list[0], list[i])
+        }
+
+        val clusters = LinkedHashMap<Int, MutableList<Int>>()
+        for (i in 0 until n) {
+            clusters.getOrPut(find(i)) { mutableListOf() }.add(i)
+        }
+
+        return clusters.values
+            .filter { it.size >= 2 }
+            .map { indices ->
+                indices.map { contacts[it] }
+                    .sortedWith(
+                        compareByDescending<ContactSummary> { accountPriority(it.accountType) }
+                            .thenBy { it.displayName.lowercase() },
+                    )
+            }
+            .sortedBy { it.first().displayName.lowercase() }
+    }
+
+    fun autoGroupAll(context: Context, groups: List<List<ContactSummary>>): Int {
+        var groupedCount = 0
+        for (group in groups) {
+            if (group.size >= 2 && linkContacts(context, group.map { it.id })) {
+                groupedCount++
+            }
+        }
+        return groupedCount
     }
 
     fun getFirstPhoneUri(context: Context, contactId: Long): Uri? {
